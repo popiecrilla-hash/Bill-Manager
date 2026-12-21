@@ -1,0 +1,79 @@
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # If the project was uploaded as a zip, extract it first.
+      - name: Unzip project if needed
+        run: |
+          if [ -z "$(find . -name settings.gradle -not -path './.git/*' | head -n1)" ]; then
+            z=$(find . -iname '*.zip' -not -path './.git/*' | head -n1)
+            if [ -n "$z" ]; then
+              echo "Extracting $z"
+              unzip -o -q "$z" -d _extracted
+            fi
+          fi
+          ls -la
+
+      # Finds the folder that contains settings.gradle (handles subfolders and zips).
+      - name: Locate project
+        id: find
+        run: |
+          f=$(find . -name settings.gradle -not -path './.git/*' | head -n1)
+          if [ -z "$f" ]; then
+            echo "No settings.gradle found. Files present:"
+            find . -not -path './.git/*' | head -50
+            exit 1
+          fi
+          d=$(dirname "$f")
+          echo "Project dir: $d"
+          echo "dir=$d" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: 8.7
+
+      # GitHub runners already include the Android SDK. This app uses compileSdk 34.
+      - name: Install Android platform
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" || true
+
+      - name: Build
+        shell: bash
+        working-directory: ${{ steps.find.outputs.dir }}
+        run: gradle assembleDebug --no-daemon --console=plain 2>&1 | tee build.log
+
+      - name: Show errors
+        if: failure()
+        working-directory: ${{ steps.find.outputs.dir }}
+        run: |
+          echo "===== ERRORS ====="
+          grep -E '^(e: |error: )' build.log | head -40 || true
+          echo "===== GRADLE SUMMARY ====="
+          grep -A12 'What went wrong' build.log | head -40 || true
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: RentSplit-debug-apk
+          path: ${{ steps.find.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload build reports (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-reports
+          path: ${{ steps.find.outputs.dir }}/app/build/reports
